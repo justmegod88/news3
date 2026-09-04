@@ -41,12 +41,6 @@ def _is_image_file_url(url: str) -> bool:
     return path.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp"))
 
 
-def _has_full_page_ad_marker(*texts: str) -> bool:
-    """제목·요약·본문에 명시된 전면광고 표기를 판별한다."""
-    combined = " ".join(_norm_text(text) for text in texts if text)
-    return bool(re.search(r"전면\s*광고|전면애드|full[- ]?page\s+ad(?:vertisement)?", combined, re.I))
-
-
 def _is_meaningless_summary(summary: str) -> bool:
     """
     summary가 사실상 '내용 없음'에 가까운 문구인지 판별(보수적).
@@ -155,6 +149,21 @@ def _is_image_only_ad_page(text: str, img_count: int) -> bool:
         return True
     if len(t) < 20:
         return True
+    return False
+
+
+def _is_marked_as_ad(*texts: str) -> bool:
+    """
+    제목/본문 어디든 "전면광고" 같은 명시적 광고 표기가 있으면 True.
+    (지면 신문 PDF/이미지 캡처를 스크랩한 경우 상단에 '전면광고'라고 박혀 있음)
+    """
+    AD_MARKERS = ["전면광고", "전면 광고"]
+    for t in texts:
+        t = _norm_text(t)
+        if not t:
+            continue
+        if any(m in t for m in AD_MARKERS):
+            return True
     return False
 
 
@@ -297,11 +306,14 @@ def refine_article_summaries(articles: List) -> None:
     """
     ✅ 각 기사 summary 정책(확정본)
 
+    0) 링크가 이미지 파일이거나, 제목/본문에 "전면광고" 등으로 명시되어 있거나,
+       본문에 실질 텍스트 없이 이미지만 있는 경우 -> summary는 "광고" (빈값 아님)
     1) summary가 길게 존재 -> OpenAI로 2~3문장 "압축 요약"
     2) summary가 title과 동일(사실상 동일) -> OpenAI로 2~3문장 (제목 정보 범위 내 / 추측 절대 금지)
     3) summary가 아예 없음(또는 의미없는 수준) -> 본문 확인
-       3-1) 이미지만 있는 광고 -> summary는 "광고"
-       3-2) 본문 텍스트(+이미지) -> OpenAI로 2~3문장 요약
+       3-1) "전면광고" 명시 또는 이미지만 있는 광고 -> summary는 "광고"
+       3-2) 본문을 못 가져옴(fetch 실패) -> 추측 금지, summary는 "빈값"
+       3-3) 본문 텍스트(+이미지) -> OpenAI로 2~3문장 요약
     공통: 최종 summary는 105자 내
 
     ✅ 추가(요청 반영):
@@ -322,16 +334,16 @@ def refine_article_summaries(articles: List) -> None:
         # ✅ 네이버(OpenAPI 포함) 판별 플래그
         is_naver = bool(getattr(a, "is_naver", False))
 
-        # 제목이나 수집 요약에 '전면광고'라고 명시된 경우에는 AI 요약을 만들지 않는다.
-        if _has_full_page_ad_marker(title, summary):
+        # 링크가 이미지 파일이면: 광고/배너로 보고 summary는 "광고"
+        if _is_image_file_url(link):
             try:
                 a.summary = "광고"
             except Exception:
                 pass
             continue
 
-        # 링크 자체가 이미지 파일이면 광고/배너로 보고 '광고'로 표시
-        if _is_image_file_url(link):
+        # 제목 자체에 "전면광고" 등으로 명시되어 있으면 -> summary는 "광고"
+        if _is_marked_as_ad(title):
             try:
                 a.summary = "광고"
             except Exception:
@@ -351,15 +363,16 @@ def refine_article_summaries(articles: List) -> None:
 
             body_text, img_count = _extract_text_and_imgcount(html)
 
-            # 본문에 전면광고 표기가 있거나, 실제 본문 없이 이미지만 있으면 '광고'
-            if _has_full_page_ad_marker(body_text) or _is_image_only_ad_page(body_text, img_count):
+            # 3-1) "전면광고" 명시 표기 -> "광고"
+            # 3-2) 본문에 실질 텍스트 없이 이미지만 있음 -> "광고"
+            if _is_marked_as_ad(body_text) or _is_image_only_ad_page(body_text, img_count):
                 try:
                     a.summary = "광고"
                 except Exception:
                     pass
                 continue
 
-            # 3-2) 본문 텍스트 -> AI 요약(가능하면)
+            # 3-3) 본문 텍스트 -> AI 요약(가능하면)
             if client is not None:
                 try:
                     prompt = _prompt_summarize_from_body(title, body_text)
@@ -500,8 +513,8 @@ def summarize_overall(articles: List) -> str:
         if len(s) > 150:
             s = s[:150].rstrip() + "…"
 
-        # summary가 빈 값이면(광고/텍스트 없음) 전체 요약 재료로 쓰지 않음
-        if not s:
+        # summary가 빈 값이거나 "광고" 표기면 전체 요약 재료로 쓰지 않음
+        if not s or s == "광고":
             continue
 
         items.append(f"- 제목: {t}\n  요약: {s}")
