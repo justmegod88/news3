@@ -298,7 +298,8 @@ def dedupe_for_brief(articles, threshold: float = 0.70, max_keep: int = 10):
 # =========================
 def _has_summary(a) -> bool:
     s = (getattr(a, "summary", "") or "").strip()
-    return len(s) > 0
+    # 광고 표시는 기사 목록에는 남기되 상단 AI 브리핑의 요약 재료에서는 제외
+    return len(s) > 0 and s != "광고"
 
 
 def select_articles_for_brief(
@@ -310,7 +311,7 @@ def select_articles_for_brief(
     max_items: int = 10,
 ):
     """
-    - 광고/단순 이미지로 summary가 빈 값인 기사는 제외
+    - 광고/단순 이미지로 summary가 '광고'인 기사는 제외
     - 카테고리별로 1~2개씩 분산 선택(맨 위 편향 완화)
     - 브리핑 전용 dedupe(주제 중복 제거): threshold=0.70 적용
     """
@@ -400,6 +401,10 @@ def main():
         title = title_raw.lower()
 
         if "아큐브" in title or "acuvue" in title:
+            # 전면광고/이미지 광고 판정은 일반 기사형 문장으로 덮어쓰지 않음
+            if summary_raw.strip() == "광고":
+                continue
+
             summary = summary_raw
 
             # 광고 카피 설명형 문장 제거

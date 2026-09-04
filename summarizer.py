@@ -41,6 +41,12 @@ def _is_image_file_url(url: str) -> bool:
     return path.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp"))
 
 
+def _has_full_page_ad_marker(*texts: str) -> bool:
+    """제목·요약·본문에 명시된 전면광고 표기를 판별한다."""
+    combined = " ".join(_norm_text(text) for text in texts if text)
+    return bool(re.search(r"전면\s*광고|전면애드|full[- ]?page\s+ad(?:vertisement)?", combined, re.I))
+
+
 def _is_meaningless_summary(summary: str) -> bool:
     """
     summary가 사실상 '내용 없음'에 가까운 문구인지 판별(보수적).
@@ -294,7 +300,7 @@ def refine_article_summaries(articles: List) -> None:
     1) summary가 길게 존재 -> OpenAI로 2~3문장 "압축 요약"
     2) summary가 title과 동일(사실상 동일) -> OpenAI로 2~3문장 (제목 정보 범위 내 / 추측 절대 금지)
     3) summary가 아예 없음(또는 의미없는 수준) -> 본문 확인
-       3-1) 이미지만 있는 광고 -> summary는 "빈값"
+       3-1) 이미지만 있는 광고 -> summary는 "광고"
        3-2) 본문 텍스트(+이미지) -> OpenAI로 2~3문장 요약
     공통: 최종 summary는 105자 내
 
@@ -316,10 +322,18 @@ def refine_article_summaries(articles: List) -> None:
         # ✅ 네이버(OpenAPI 포함) 판별 플래그
         is_naver = bool(getattr(a, "is_naver", False))
 
-        # 링크가 이미지 파일이면: 광고/배너로 보고 summary는 빈값
+        # 제목이나 수집 요약에 '전면광고'라고 명시된 경우에는 AI 요약을 만들지 않는다.
+        if _has_full_page_ad_marker(title, summary):
+            try:
+                a.summary = "광고"
+            except Exception:
+                pass
+            continue
+
+        # 링크 자체가 이미지 파일이면 광고/배너로 보고 '광고'로 표시
         if _is_image_file_url(link):
             try:
-                a.summary = ""
+                a.summary = "광고"
             except Exception:
                 pass
             continue
@@ -337,10 +351,10 @@ def refine_article_summaries(articles: List) -> None:
 
             body_text, img_count = _extract_text_and_imgcount(html)
 
-            # 3-1) 이미지만 광고 -> 빈값
-            if _is_image_only_ad_page(body_text, img_count):
+            # 본문에 전면광고 표기가 있거나, 실제 본문 없이 이미지만 있으면 '광고'
+            if _has_full_page_ad_marker(body_text) or _is_image_only_ad_page(body_text, img_count):
                 try:
-                    a.summary = ""
+                    a.summary = "광고"
                 except Exception:
                     pass
                 continue

@@ -292,6 +292,10 @@ def _looks_like_domain(s: str) -> bool:
 
 # ✅ 핵심 변경: is_naver 파라미터 추가
 def should_exclude_article(title: str, summary: str = "", is_naver: bool = False) -> bool:
+    # 전면광고/이미지 광고는 뉴스레터 목록에 남겨 요약 칸에 '광고'로 표시
+    if (summary or "").strip() == "광고":
+        return False
+
     full = _normalize(title + " " + summary)
 
     # ✅ (추가) 무신사/K패션 잡음 제거
