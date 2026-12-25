@@ -1,4 +1,6 @@
 import datetime as dt
+import os
+from article_keys import normalized_url as _normalize_url, headline
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 from urllib.parse import quote_plus, urlparse, parse_qs
@@ -34,6 +36,7 @@ class Article:
     image_url: Optional[str] = None
     is_naver: bool = False
     publisher_url: str = ""
+    original_summary: str = ""
 
 
 # =========================
@@ -73,18 +76,18 @@ AGGREGATOR_BLOCK_SOURCES = [
 
 # 투자/ 부동산 (완전제외)
 FINANCE_KEYWORDS = [
-    "주가", "주식", "증시", "투자", "재무", "실적", "투자 전략", "투자처",
+    "주가", "주식", "증시", "재무", "실적", "투자 전략", "투자처",
     "매출", "영업이익", "순이익", "배당", "부동산",
-    "상장", "ipo", "공모", "증권", "리포트", "선물",
-    "목표주가", "시가총액", "ir", "주주", "관련주","카드","금융",
+    "상장", "ipo", "공모", "증권", "리포트",
+    "목표주가", "시가총액", "주주", "관련주", "금융", "증권사", "선물시장", "선물 거래",
 ]
 
 # 연예 / 예능 / 오락
 ENTERTAINMENT_HINTS = [
     "연예", "연예인", "예능", "방송", "드라마", "영화",
-    "배우", "아이돌", "가수", "뮤지컬", "공연", "문화",
+    "배우", "아이돌", "가수", "뮤지컬", "공연",
     "유튜버", "크리에이터", "특훈", "스포츠", "매달", "선수",
-    "화제", "논란", "근황", "게임", "스타트업",
+    "화제", "논란", "근황", "게임",
     "팬미팅", "콘서트", "인간극장", "극장",
 ]
 
@@ -138,7 +141,10 @@ ETC_HINTS = [
 
 # 광학/렌즈 업계 화이트리스트
 INDUSTRY_WHITELIST = [
-    "노안 렌즈", 
+    "노안 렌즈", "렌즈 제조사", "렌즈 제조업체", "렌즈 공장", "안경원", "안경사",
+    "난시렌즈", "멀티포컬렌즈", "다초점렌즈", "컬러렌즈", "난시 렌즈", "근시억제",
+    "존슨앤드존슨 비전", "존슨앤드존슨비젼", "존슨앤드존슨비전", "존슨앤드존슨 비젼",
+    "johnson & johnson vision", "cooper vision", "coopervision", "쿠퍼 비전",
     "콘택트렌즈", "오렌즈", 
     "콘택트 렌즈", "contact lens",
     "아큐브", "acuvue",
@@ -301,7 +307,16 @@ def should_exclude_article(title: str, summary: str = "", is_naver: bool = False
     full = _normalize(title + " " + summary)
 
     # ✅ (추가) 무신사/K패션 잡음 제거
-    if any(h in full for h in FASHION_HINTS):
+    industry = _has_industry_whitelist(full)
+    if not industry and any(h in full for h in FASHION_HINTS):
+        return True
+    if not industry and any(w in full for w in ("문화", "스타트업", "투자", "선물", "카드")):
+        return True
+    if re.search(r"\bir\b|투자(?:자|의견|정보|종목|수익)|신용카드|주가지수", full):
+        return True
+    if "투자" in full and not re.search(r"시설|설비|공장|생산|연구개발|증설|개발비|r&d", full):
+        return True
+    if "선물" in full and not re.search(r"증정|구매|사은|이벤트|프로모션|체험", full):
         return True
 
     # ✅ 1) 투자/재무: 화이트리스트 있어도 무조건 제거
@@ -309,7 +324,7 @@ def should_exclude_article(title: str, summary: str = "", is_naver: bool = False
         return True
 
     # ✅ 2) 얼굴/뷰티 노안: 화이트리스트 있어도 무조건 제거
-    if "노안" in full and any(k in full for k in FACE_AGING_HINTS):
+    if not industry and "노안" in full and any(k in full for k in FACE_AGING_HINTS):
         return True
 
     # 3) 가수 다비치 (화이트리스트 있으면 살림)
@@ -330,7 +345,8 @@ def should_exclude_article(title: str, summary: str = "", is_naver: bool = False
             return True
 
     # 기타 문구
-    if any(h in summary for h in ETC_HINTS):
+    if any(h in summary for h in ETC_HINTS
+           if not (industry and h in {"촬영", "창업", "스마트폰", "영상", "사진", "관세", "무역", "환자", "진료"})):
         return True
     
     
@@ -359,7 +375,10 @@ def should_exclude_article(title: str, summary: str = "", is_naver: bool = False
 # =========================
 def load_config(path="config.yaml"):
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    for key in ("naver_client_id", "naver_client_secret"):
+        cfg[key] = os.getenv(key.upper(), "").strip()
+    return cfg
 
 
 def _get_tz(cfg):
@@ -372,26 +391,6 @@ def _get_tz(cfg):
 
 def _safe_now(tz):
     return dt.datetime.now(tz)
-
-
-# =========================
-# ✅ Newsletter publish anchor
-# =========================
-def _get_newsletter_anchor(cfg, tz) -> dt.datetime:
-    now = _safe_now(tz)
-    h = cfg.get("newsletter_publish_hour", None)
-    try:
-        if h is None:
-            return now
-        h = int(h)
-        if h < 0 or h > 23:
-            return now
-        anchor = now.replace(hour=h, minute=0, second=0, microsecond=0)
-        if now < anchor:
-            anchor = anchor - dt.timedelta(days=1)
-        return anchor
-    except Exception:
-        return now
 
 
 # =========================
@@ -477,7 +476,7 @@ def _parse_naver_time_text_to_published(time_text: str, anchor: dt.datetime, tz)
 
 
 def _extract_naver_time_text(it) -> str:
-    cand = it.select("span.info")
+    cand = it.select("span.info, span.sds-comps-profile-info-subtext, span.sds-comps-text")
     for s in cand:
         txt = s.get_text(" ", strip=True)
         if _NAVER_REL_RE.match(txt) or _NAVER_ABS_RE.match(txt):
@@ -495,24 +494,6 @@ def _extract_naver_time_text(it) -> str:
 # =========================
 # Deduplication (URL + Title)
 # =========================
-def _normalize_url(url: str) -> str:
-    if not url:
-        return ""
-    p = urlparse(url)
-    path = (p.path or "").rstrip("/")
-    scheme = p.scheme or "https"
-    return f"{scheme}://{p.netloc.lower()}{path}"
-
-
-def _normalize_title(title: str) -> str:
-    t = (title or "").lower().strip()
-    t = re.sub(r"\[[^\]]+\]", " ", t)
-    t = re.sub(r"\([^)]*\)", " ", t)
-    t = re.sub(r"[^\w가-힣]+", " ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
-
-
 def deduplicate_articles(articles: List[Article]) -> List[Article]:
     seen_urls = set()
     seen_titles = set()
@@ -522,7 +503,7 @@ def deduplicate_articles(articles: List[Article]) -> List[Article]:
         a.link = resolve_final_url(a.link)
 
         u = _normalize_url(a.link)
-        t = _normalize_title(a.title)
+        t = headline(a.title)
 
         if u and u in seen_urls:
             continue
@@ -543,7 +524,9 @@ def deduplicate_articles(articles: List[Article]) -> List[Article]:
 # Google News
 # =========================
 def fetch_from_google_news(query, source_name, tz, cfg=None):
-    feed = feedparser.parse(build_google_news_url(query))
+    response = requests.get(build_google_news_url(query), timeout=(3, 8))
+    response.raise_for_status()
+    feed = feedparser.parse(response.content)
     articles = []
 
     press_map = _build_press_host_map(cfg or {})
@@ -556,7 +539,9 @@ def fetch_from_google_news(query, source_name, tz, cfg=None):
             summary = clean_summary(getattr(e, "summary", "") or "")
             link = resolve_final_url(getattr(e, "link", "") or "")
 
-            host = urlparse(link).netloc.lower() if link else ""
+            if not link.startswith(("https://", "http://")):
+                continue
+            host = urlparse(link).netloc.lower()
             if _is_aggregator_host(host):
                 continue
 
@@ -608,31 +593,48 @@ def fetch_from_naver_news(keyword, source_name, tz, pages=8, cfg=None):
     articles = []
 
     press_map = _build_press_host_map(cfg or {})
-    anchor = _get_newsletter_anchor(cfg, tz) if cfg else _safe_now(tz)
+    anchor = _safe_now(tz)
+    cutoff = anchor.date() - dt.timedelta(days=1)
 
     for i in range(pages):
         start = 1 + i * 10
-        params = {"where": "news", "query": keyword, "start": start}
-        r = requests.get(base, params=params, headers=headers, timeout=10)
+        params = {"where": "news", "query": keyword, "start": start, "sort": 1}
+        try:
+            r = requests.get(base, params=params, headers=headers, timeout=10)
+            r.raise_for_status()
+        except requests.RequestException:
+            print(f"[NAVER WEB] {keyword} {start} 조회 실패")
+            break
         soup = BeautifulSoup(r.text, "html.parser")
 
         items = soup.select("div.news_wrap")
         if not items:
+            for title_link in soup.select('a[data-heatmap-target=".tit"]'):
+                # Find the nearest card that also contains a publication stamp.
+                for card in title_link.find_parents(["div", "li"], limit=7):
+                    if _extract_naver_time_text(card):
+                        if len(card.select('a[data-heatmap-target=".tit"]')) == 1:
+                            items.append(card)
+                        break
+        reached_old = False
+        if not items:
             break
 
         for it in items:
-            a = it.select_one("a.news_tit")
+            a = it.select_one('a.news_tit, a[data-heatmap-target=".tit"]')
             if not a:
                 continue
 
-            title = a.get("title", "")
+            title = a.get("title") or a.get_text(" ", strip=True)
             link = a.get("href", "")
 
-            host = urlparse(link).netloc.lower() if link else ""
+            if not link.startswith(("https://", "http://")):
+                continue
+            host = urlparse(link).netloc.lower()
             if _is_aggregator_host(host):
                 continue
 
-            summary_tag = it.select_one("div.news_dsc")
+            summary_tag = it.select_one('div.news_dsc, [data-heatmap-target=".dsc"]')
             summary = summary_tag.get_text(" ", strip=True) if summary_tag else ""
 
             if should_exclude_article(title, summary, is_naver=True):
@@ -652,6 +654,8 @@ def fetch_from_naver_news(keyword, source_name, tz, pages=8, cfg=None):
             published = _parse_naver_time_text_to_published(time_text, anchor, tz)
             if published is None:
                 continue
+            if published.date() < cutoff:
+                reached_old = True
 
             articles.append(
                 Article(
@@ -663,6 +667,9 @@ def fetch_from_naver_news(keyword, source_name, tz, pages=8, cfg=None):
                     is_naver=True,
                 )
             )
+
+        if reached_old:
+            break
 
     return articles
 
@@ -705,7 +712,7 @@ def fetch_from_naver_openapi(keyword: str, source_name: str, tz, pages: int = 10
     client_id = (cfg.get("naver_client_id") or "").strip()
     client_secret = (cfg.get("naver_client_secret") or "").strip()
     if not client_id or not client_secret:
-        raise ValueError("Missing naver_client_id / naver_client_secret in config.yaml")
+        raise ValueError("Missing Naver API credentials")
 
     press_map = _build_press_host_map(cfg)
 
@@ -724,7 +731,8 @@ def fetch_from_naver_openapi(keyword: str, source_name: str, tz, pages: int = 10
 
     articles: List[Article] = []
 
-    for i in range(max_pages):
+    cutoff = _safe_now(tz).date() - dt.timedelta(days=1)
+    for i in range(min(8, max_pages)):
         start = 1 + i * display
         if start > 1000:
             break
@@ -736,32 +744,36 @@ def fetch_from_naver_openapi(keyword: str, source_name: str, tz, pages: int = 10
             "sort": "date",
         }
 
-        r = requests.get(NAVER_OPENAPI_URL, headers=headers, params=params, timeout=10)
+        try:
+            r = requests.get(NAVER_OPENAPI_URL, headers=headers, params=params, timeout=10)
+            r.raise_for_status()
+            data = r.json()
+        except (requests.RequestException, ValueError):
+            if not i:
+                raise
+            print(f"[NAVER OPENAPI] {keyword} 추가 페이지 오류, 이전 결과 유지")
+            break
 
         if cfg.get("debug"):
             print(f"[NAVER OPENAPI] kw='{keyword}' start={start} status={r.status_code}")
 
-        if r.status_code != 200:
-            if cfg.get("debug"):
-                print("[NAVER OPENAPI] ERROR:", r.text[:200])
-            break
-
-        data = r.json()
         items = data.get("items", []) or []
         if not items:
             break
 
+        reached_old = False
         for it in items:
+            published = _parse_naver_openapi_pubdate(it.get("pubDate", ""), tz)
+            if not published:
+                continue
+            if published.date() < cutoff:
+                reached_old = True
             title = _strip_html_tags(it.get("title", ""))
             desc = _strip_html_tags(it.get("description", ""))
 
             origin = (it.get("originallink") or "").strip()
             link = (origin or it.get("link") or "").strip()
-            if not link:
-                continue
-
-            published = _parse_naver_openapi_pubdate(it.get("pubDate", ""), tz)
-            if not published:
+            if not link.startswith(("https://", "http://")):
                 continue
 
             # ✅ 매핑 없으면 "네이버뉴스"로 표시 (요청 반영)
@@ -787,7 +799,7 @@ def fetch_from_naver_openapi(keyword: str, source_name: str, tz, pages: int = 10
                 )
             )
 
-        if cfg.get("debug_one_page"):
+        if reached_old or len(items) < display or cfg.get("debug_one_page", False):
             break
 
     return articles
@@ -798,34 +810,41 @@ def fetch_from_naver_openapi(keyword: str, source_name: str, tz, pages: int = 10
 # =========================
 def fetch_all_articles(cfg):
     tz = _get_tz(cfg)
-    keywords = cfg.get("keywords", [])
-    sources = cfg.get("news_sources", [])
-    naver_pages = int(cfg.get("naver_pages", 8))
-
+    keywords = list(dict.fromkeys(cfg.get("keywords", [])))
+    pages = min(8, max(1, int(cfg.get("naver_pages", 8))))
+    use_api = bool(cfg.get("naver_client_id") and cfg.get("naver_client_secret"))
+    if not use_api:
+        print("::warning::네이버 API 키 미등록. 네이버 웹 검색과 구글 뉴스를 사용합니다.")
     all_articles = []
-
-    for src in sources:
+    seen = set()
+    for src in cfg.get("news_sources", []):
+        naver = src["name"] == "NaverNews"
+        key = ("naver" if naver else "google", _strip_www(src.get("host", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        count = 0
         for kw in keywords:
-            if src["name"] == "NaverNews":
-                try:
-                    if (cfg.get("naver_client_id") and cfg.get("naver_client_secret")):
-                        all_articles += fetch_from_naver_openapi(
-                            kw, src["name"], tz, naver_pages, cfg=cfg
-                        )
-                    else:
-                        all_articles += fetch_from_naver_news(
-                            kw, src["name"], tz, naver_pages, cfg=cfg
-                        )
-                except Exception as e:
-                    if cfg.get("debug"):
-                        print("[NAVER] fallback due to:", repr(e))
-                    all_articles += fetch_from_naver_news(
-                        kw, src["name"], tz, naver_pages, cfg=cfg
-                    )
+            if naver:
+                if use_api:
+                    try:
+                        rows = fetch_from_naver_openapi(kw, src["name"], tz, pages, cfg=cfg)
+                    except (requests.RequestException, ValueError):
+                        print("[NAVER] API 오류, 웹 검색 사용")
+                        rows = fetch_from_naver_news(kw, src["name"], tz, pages, cfg=cfg)
+                else:
+                    rows = fetch_from_naver_news(kw, src["name"], tz, pages, cfg=cfg)
             else:
                 q = f"{kw} site:{src['host']}" if src.get("host") else kw
-                all_articles += fetch_from_google_news(q, src["name"], tz, cfg=cfg)
-
+                try:
+                    rows = fetch_from_google_news(q, src["name"], tz, cfg=cfg)
+                except requests.RequestException:
+                    print(f"[Google RSS] {kw} 조회 실패")
+                    continue
+            count += len(rows)
+            all_articles.extend(rows)
+        if cfg.get("debug"):
+            print(f"[수집] {src['name']} {count}건 (날짜·중복 검사 전)")
     return all_articles
 
 

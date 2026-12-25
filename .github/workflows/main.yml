@@ -2,49 +2,91 @@ name: Daily News Newsletter
 
 on:
   schedule:
-    - cron: "0 0 * * *"  # UTC 00:00 = KST 09:00
+    # KST 01:43 (delayed runners), 04:47, 06:37, 08:13. Send gate is 10:00 KST.
+    - cron: "43 16 * * *"
+    - cron: "47 19 * * *"
+    - cron: "37 21 * * *"
+    - cron: "13 23 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: news3-daily
+  cancel-in-progress: false
 
 jobs:
   run-newsletter:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    timeout-minutes: 355
+    env:
+      TZ: Asia/Seoul
     steps:
-      - name: Checkout repository.
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Restore delivery history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="repos/$GITHUB_REPOSITORY/actions/artifacts"
+          id=$(gh api "$base?name=news3-history-v1&per_page=100" --jq '
+            [.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
+               and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+            | max_by(.id) | .id // empty')
+          if [[ "$id" =~ ^[0-9]+$ ]]; then
+            gh api "$base/$id/zip" > "$RUNNER_TEMP/news3.zip"
+            unzip -p "$RUNNER_TEMP/news3.zip" history.json > previous.json
+          elif [[ -n "$id" ]]; then
+            exit 1
+          fi
+
+      - name: Check delivery date and wait until 09:20 KST
+        id: gate
+        run: python3 delivery.py
+
+      - uses: actions/setup-python@v6
+        if: steps.gate.outputs.run == 'yes'
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Install dependencies and run offline checks
+        if: steps.gate.outputs.run == 'yes'
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt
+          python -m unittest -bq
 
-      - name: Debug time (UTC & KST)
-        run: |
-          echo "UTC now: $(date -u)"
-          echo "KST now: $(TZ=Asia/Seoul date)"
-
-      - name: Run newsletter script
+      - name: Prepare newsletter and send at 10:00 KST
+        if: steps.gate.outputs.run == 'yes'
         env:
-          TZ: Asia/Seoul
+          NEWS3_DAY: ${{ steps.gate.outputs.day }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-
-          # ✅ Brevo SMTP
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           BREVO_SMTP_USER: ${{ secrets.BREVO_SMTP_USER }}
           BREVO_SMTP_PASSWORD: ${{ secrets.BREVO_SMTP_PASSWORD }}
-
-          # ✅ (선택) 기본값 써도 됨: mailer.py에서 기본이 smtp-relay.brevo.com:587
           BREVO_SMTP_HOST: smtp-relay.brevo.com
           BREVO_SMTP_PORT: "587"
-
-          # ✅ (선택) 테스트/표시용
           FROM_EMAIL: ${{ secrets.FROM_EMAIL }}
           FROM_NAME: ${{ secrets.FROM_NAME }}
-     #     OVERRIDE_TO: ${{ secrets.OVERRIDE_TO }}
+        run: python -u newsletter.py
 
+      - name: Avoid automatic resend after an uncertain SMTP response
+        if: failure() && hashFiles('uncertain.json') != ''
         run: |
-          python newsletter.py
+          echo "::warning::SMTP 수락 여부를 확인할 수 없어 재발송을 차단합니다."
+          mv uncertain.json history.json
+
+      - name: Save delivery history
+        if: always() && steps.gate.outputs.run == 'yes' && hashFiles('history.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: news3-history-v1
+          path: history.json
+          retention-days: 31
+          if-no-files-found: error

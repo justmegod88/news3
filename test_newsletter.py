@@ -39,10 +39,10 @@ class PublicationDates(unittest.TestCase):
                 self.assertEqual(dates._page_day(html.encode(), KST), expected)
 
     def test_google_updated_only_not_published(self):
-        feed = feedparser.parse('<feed><entry><title>아큐브</title><updated>2026-12-24</updated>'
-                                '</entry><entry><title>아큐브</title><published>2026-12-24</published>'
+        feed = feedparser.parse('<feed><entry><link href="https://press.example/news" /><title>아큐브</title><updated>2026-12-24</updated>'
+                                '</entry><entry><link href="https://press.example/news" /><title>아큐브</title><published>2026-12-24</published>'
                                 '<source><title>신문</title></source></entry></feed>')
-        with patch("scrapers.feedparser.parse", return_value=feed):
+        with patch("scrapers.requests.get"), patch("scrapers.feedparser.parse", return_value=feed):
             rows = scrapers.fetch_from_google_news("아큐브", "신문", KST)
         self.assertEqual(len(rows), 1)
 

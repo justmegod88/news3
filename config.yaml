@@ -1,14 +1,12 @@
 timezone: Asia/Seoul
 
 
-naver_client_id: "KVKGGH22XnRg3JZibEyb"
-naver_client_secret: "qYwgMgGm3R"
 
 debug: true
-debug_one_page: true
+debug_one_page: false
 naver_api_display: 100
 
-# 네이버 뉴스 검색 페이지 수 (1페이지 ≈ 10개)
+# 네이버 검색 상한 (API 100건, 웹 검색 10건씩 날짜순 조회)
 naver_pages: 8
 
 # =========================
@@ -71,10 +69,6 @@ news_sources:
     host: fneyefocus.com
   - name: 옵틱위클리
     host: opticweekly.com
-  - name: 헬스조선
-    host: health.chosun.com
-  - name: 안경원라이프
-    host: opticallife.co.kr
   - name: 헬스조선
     host: health.chosun.com
   - name: 안경원라이프

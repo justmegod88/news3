@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import List
 import re
 
-from scrapers import Article
+from scrapers import Article, INDUSTRY_WHITELIST
 
 
 @dataclass
@@ -11,6 +11,7 @@ class CategorizedArticles:
     company: List[Article]      # 업체별 활동 (타사 렌즈 회사)
     product: List[Article]      # 제품 카테고리
     trend: List[Article]        # 업계 동향 (체인/매장 등)
+    other: List[Article]
     eye_health: List[Article]   # 눈 건강/캠페인
 
 
@@ -18,9 +19,9 @@ class CategorizedArticles:
 # Keyword dictionaries
 # =========================
 ACUVUE = [
-    "아큐브", "acuvue", "아큐브 오아시스", "아큐브 MAX"
-    "존슨앤드존슨 비전", "한국존슨앤드존슨 비전", "한국존슨앤드존슨 비전케어"
-    "johnson", "j&j", "jnj", "johnson & johnson vision",
+    "아큐브", "acuvue", "아큐브 오아시스", "아큐브 MAX",
+    "존슨앤드존슨 비전", "한국존슨앤드존슨 비전", "한국존슨앤드존슨 비전케어",
+    "존슨앤드존슨비젼", "존슨앤드존슨 비젼", "존슨앤드존슨비전", "j&j vision", "jnj vision", "johnson & johnson vision",
 ]
 
 # 업체별 활동(타사) → 콘택트렌즈 회사만
@@ -96,8 +97,9 @@ def categorize_articles(articles: List[Article]) -> CategorizedArticles:
     trend: List[Article] = []
     eye_health: List[Article] = []
 
+    other = []
     for a in articles:
-        text = f"{a.title} {a.summary}"
+        text = f"{a.title} {a.summary} {a.original_summary}"
 
         # 1) ACUVUE (있으면 최우선)
         if contains_any(text, ACUVUE):
@@ -119,7 +121,8 @@ def categorize_articles(articles: List[Article]) -> CategorizedArticles:
         elif contains_any(text, EYE_HEALTH_KEYWORDS):
             eye_health.append(a)
 
-        # 어디에도 안 걸리면 버림(원하면 trend로 보내도 됨)
+        elif contains_any(text, INDUSTRY_WHITELIST):
+            other.append(a)
 
     return CategorizedArticles(
         acuvue=acuvue,
@@ -127,4 +130,5 @@ def categorize_articles(articles: List[Article]) -> CategorizedArticles:
         product=product,
         trend=trend,
         eye_health=eye_health,
+        other=other,
     )

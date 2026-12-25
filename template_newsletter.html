@@ -254,6 +254,10 @@
     {{ table_block("3) 업계 동향", trend_articles) }}
     {{ table_block("4) 눈 건강 · 캠페인", eye_health_articles) }}
 
+    {% if other_articles %}
+    {{ table_block("5) 기타 콘택트렌즈 산업 뉴스", other_articles) }}
+    {% endif %}
+
     <div class="footer">
       이 뉴스레터는 AI로 자동 생성되었습니다.
     </div>

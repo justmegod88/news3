@@ -21,7 +21,7 @@ def _get_client():
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key or OpenAI is None:
         return None
-    return OpenAI(api_key=api_key)
+    return OpenAI(api_key=api_key, timeout=20, max_retries=1)
 
 
 # =========================
@@ -317,7 +317,7 @@ def refine_article_summaries(articles: List) -> None:
     공통: 최종 summary는 105자 내
 
     ✅ 추가(요청 반영):
-    - 네이버(OpenAPI/HTML 포함: a.is_naver=True)는 "길이와 상관없이" OpenAI 압축 요약을 한 번 더 적용
+    - 네이버(OpenAPI/HTML 포함)는 길이와 상관없이 압축 요약을 적용
       (구글 기사처럼 항상 AI 요약을 태우고, 최종 105자/2~3문장 강제)
     """
     client = _get_client()
@@ -416,7 +416,7 @@ def refine_article_summaries(articles: List) -> None:
             continue
 
         # 1) summary가 길면 -> 압축 요약
-        if len(summary) >= LONG_SUMMARY_THRESHOLD:
+        if len(summary) >= LONG_SUMMARY_THRESHOLD or is_naver:
             if client is not None:
                 try:
                     prompt = _prompt_compress_long_summary(title, summary)
@@ -425,18 +425,6 @@ def refine_article_summaries(articles: List) -> None:
                     summary = summary[:MAX_SUMMARY_CHARS].rstrip() + "…"
             else:
                 summary = summary[:MAX_SUMMARY_CHARS].rstrip() + "…"
-
-        # ✅ 추가(요청 반영 핵심)
-        # - 네이버(OpenAPI 포함)는 길이와 상관없이 OpenAI로 "2~3문장 압축"을 한 번 더 적용
-        # - 구글 기사처럼 항상 AI 요약을 태우고 싶다는 요구사항 대응
-        if is_naver and client is not None:
-            try:
-                # summary가 이미 짧더라도 "문장형 2~3문장"으로 정리하기 위해 한 번 더 압축
-                prompt = _prompt_compress_long_summary(title, summary)
-                summary = _call_openai_2to3_sentences(client, prompt, max_chars=MAX_SUMMARY_CHARS)
-            except Exception:
-                # 실패 시 기존 summary 유지(로직 변경 최소화)
-                pass
 
         # 공통: 최종 컷
         if len(summary) > MAX_SUMMARY_CHARS:

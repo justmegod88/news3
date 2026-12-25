@@ -122,13 +122,22 @@ def send_email_html(
             server.starttls()
             server.ehlo()
             server.login(smtp_user, smtp_pass)
-            server.sendmail(actual_from_email, recipients, msg_root.as_string())
+            # After DATA begins, a timeout can mean that Brevo already accepted it.
+            try:
+                refused = server.sendmail(actual_from_email, recipients, msg_root.as_string())
+            except (TimeoutError, ConnectionError, smtplib.SMTPServerDisconnected):
+                if os.getenv("NEWS3_DAY") and os.path.exists("prepared.json"):
+                    os.replace("prepared.json", "uncertain.json")
+                raise
+            if refused:
+                print(f"::warning::일부 수신자 전송 거절 {len(refused)}건")
+            if os.getenv("NEWS3_DAY") and os.path.exists("prepared.json"):
+                os.replace("prepared.json", "history.json")
 
         print("Brevo SMTP status: SENT")
         print("SMTP Host:", smtp_host, "Port:", smtp_port)
-        print("From:", actual_from_email)
-        print("To:", recipients)
+        print("Recipients:", len(recipients))
 
     except Exception as e:
-        print("Brevo SMTP error:", e)
+        print("Brevo SMTP error:", type(e).__name__)
         raise

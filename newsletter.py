@@ -1,6 +1,8 @@
 import datetime as dt
 from zoneinfo import ZoneInfo
-from urllib.parse import urlparse
+import os
+from article_keys import normalized_url as _normalize_url, different_updates
+from delivery import History, wait_for_send
 import re
 import difflib
 
@@ -23,15 +25,6 @@ from mailer import send_email_html
 # =========================
 # ✅ (A) URL/제목 정규화
 # =========================
-def _normalize_url(url: str) -> str:
-    if not url:
-        return ""
-    p = urlparse(url)
-    path = (p.path or "").rstrip("/")
-    scheme = p.scheme or "https"
-    return f"{scheme}://{p.netloc.lower()}{path}"
-
-
 def _normalize_title(title: str) -> str:
     t = (title or "").lower().strip()
     t = re.sub(r"\[[^\]]+\]", " ", t)      # [단독]
@@ -79,7 +72,7 @@ def _title_bucket_keys(title: str):
 # ✅ (B) 대표 기사(언론사) 선택 규칙
 # =========================
 INDUSTRY_SOURCES = {
-    "안경신문",
+    "안경신문", "한국안경신문", "데일리아이", "FN아이포커스", "옵틱위클리", "안경원라이프",
     "옵티컬저널",
     "옵티칼저널",
     "안경계",
@@ -188,7 +181,7 @@ def dedupe_and_group_articles(articles, threshold: float = 0.75):
 
             sim = max(title_sim, summary_sim)
 
-            if sim >= threshold:
+            if sim >= threshold and not different_updates(base_title, ex_title):
                 existing_grp.extend(grp)
                 merged = True
                 break
@@ -312,6 +305,7 @@ def select_articles_for_brief(
     trend_articles,
     eye_health_articles,
     max_items: int = 10,
+    other_articles=(),
 ):
     """
     - 광고/단순 이미지로 summary가 빈 값인 기사는 제외
@@ -324,6 +318,7 @@ def select_articles_for_brief(
         ("Trend", [a for a in (trend_articles or []) if _has_summary(a)]),
         ("Product", [a for a in (product_articles or []) if _has_summary(a)]),
         ("EyeHealth", [a for a in (eye_health_articles or []) if _has_summary(a)]),
+        ("Other", [a for a in other_articles if _has_summary(a)]),
     ]
 
     # 1) 라운드로빈 분산 선택
@@ -361,6 +356,7 @@ def build_yesterday_ai_brief(
     product_articles,
     trend_articles,
     eye_health_articles,
+    other_articles=(),
 ):
     picked = select_articles_for_brief(
         acuvue_articles,
@@ -369,10 +365,11 @@ def build_yesterday_ai_brief(
         trend_articles,
         eye_health_articles,
         max_items=10,
+        other_articles=other_articles,
     )
 
     if not picked:
-        return "어제는 수집된 기사가 없어 주요 이슈를 요약할 내용이 없습니다."
+        return "어제 기사 중 브리핑에 사용할 요약이 없습니다."
 
     return summarize_overall(picked)
 
@@ -380,6 +377,15 @@ def build_yesterday_ai_brief(
 def main():
     cfg = load_config()
     tz = ZoneInfo(cfg.get("timezone", "Asia/Seoul"))
+
+    managed = os.getenv("NEWS3_DAY")
+    day = dt.datetime.now(tz).date()
+    if managed and managed != day.isoformat():
+        raise RuntimeError("발송 기준일이 변경됐습니다.")
+    history = History(day, "previous.json" if managed else None)
+    if history.sent():
+        print("오늘 발송 완료. 추가 발송 생략.")
+        return
 
     # 1) 수집
     articles = fetch_all_articles(cfg)
@@ -393,41 +399,17 @@ def main():
 
     # 4) 1차 중복 제거(빠른 제거: URL+제목)
     articles = deduplicate_articles(articles)
+    fresh = [a for a in articles if history.fresh(a)]
+    print(f"[중복 검사] 중복 제거 후 {len(articles)}건, 최근 30일 재등장 {len(articles)-len(fresh)}건")
+    articles = fresh
+    for a in articles:
+        a.original_summary = a.summary
 
     # 5) 기사별 요약(summary 정제/생성)
     refine_article_summaries(articles)
 
-    # ✅ ACUVUE 광고성 요약 문구 보정
-    for a in articles:
-        title_raw = getattr(a, "title", "") or ""
-        summary_raw = getattr(a, "summary", "") or ""
-        title = title_raw.lower()
-
-        if "아큐브" in title or "acuvue" in title:
-            summary = summary_raw
-
-            # 광고 카피 설명형 문장 제거
-            summary = re.sub(
-                r"이 주제는 .*?(탐구|의미).*?\.",
-                "",
-                summary
-            )
-
-            # '주제를 다룬다' 식의 광고성 설명을 뉴스형 문장으로 보정
-            summary = re.sub(
-                r"아큐브는 .*?주제를 다룬다\.",
-                "아큐브는 시각 경험을 주제로 한 브랜드 캠페인을 공개했다.",
-                summary
-            )
-
-            # 보정 후 너무 짧아지면 기본 뉴스형 문장 사용
-            if len(summary.strip()) < 20:
-                summary = "아큐브는 시각 경험을 주제로 한 브랜드 캠페인을 공개했다."
-
-            a.summary = re.sub(r"\s+", " ", summary).strip()
-
-    # 6) 최종 안전 필터
-    articles = [a for a in articles if not should_exclude_article(a.title, a.summary)]
+    # 광고 표기, 짧은 요약 및 빈 요약을 그대로 보존한다.
+    articles = [a for a in articles if not should_exclude_article(a.title, a.summary, a.is_naver)]
 
     # ✅ 7) 기사 리스트용 중복 묶기(기존 유지: 0.75)
     articles = dedupe_and_group_articles(articles, threshold=0.75)
@@ -436,13 +418,17 @@ def main():
     categorized = categorize_articles(articles)
 
     # 9) 카테고리 간 중복 제거
-    acuvue_list, company_list, product_list, trend_list, eye_health_list = remove_cross_category_duplicates(
+    groups = remove_cross_category_duplicates(
         categorized.acuvue,
         categorized.company,
         categorized.product,
         categorized.trend,
         categorized.eye_health,
+        categorized.other,
     )
+    acuvue_list, company_list, product_list, trend_list, eye_health_list, other_list = groups
+    included = [a for group in groups for a in group]
+    print(f"[최종] {len(included)}건, 분류별 {[len(g) for g in groups]}")
 
     # ✅ 10) 상단 브리핑(브리핑 전용 dedupe=0.75 적용된 picked로 요약)
     summary = build_yesterday_ai_brief(
@@ -451,6 +437,7 @@ def main():
         product_list,
         trend_list,
         eye_health_list,
+        other_articles=other_list,
     )
 
     # 11) 템플릿 렌더링
@@ -458,28 +445,35 @@ def main():
     template = env.get_template("template_newsletter.html")
 
     html = template.render(
-        today_date=dt.datetime.now(tz).strftime("%Y-%m-%d"),
+        today_date=day.isoformat(),
         yesterday_summary=summary,
         acuvue_articles=acuvue_list,
         company_articles=company_list,
         product_articles=product_list,
         trend_articles=trend_list,
         eye_health_articles=eye_health_list,
+        other_articles=other_list,
     )
 
     # 12) 메일 제목
     email = cfg["email"]
-    yesterday_str = (dt.datetime.now(tz).date() - dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    yesterday_str = (day - dt.timedelta(days=1)).strftime("%Y-%m-%d")
     subject_prefix = email.get("subject_prefix", "[Daily News]")
     subject = f"{subject_prefix} 어제 기사 브리핑 - {yesterday_str}"
 
-    # 13) 발송
+    # 발송 전 준비한 기록은 SMTP 성공 후에만 다음 실행에 전달한다.
+    if managed:
+        history.save("prepared.json", included)
+        if os.getenv("GITHUB_EVENT_NAME") == "schedule":
+            wait_for_send(day)
     send_email_html(
         subject=subject,
         html_body=html,
         from_addr=email["from"],
         to_addrs=email["to"],
     )
+    if managed and os.path.exists("prepared.json"):
+        os.replace("prepared.json", "history.json")
 
 
 if __name__ == "__main__":
