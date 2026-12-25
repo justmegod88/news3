@@ -3,6 +3,7 @@
 import os
 from typing import List, Optional
 import smtplib
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
@@ -43,6 +44,19 @@ def _attach_inline_logo(msg_root: MIMEMultipart, cid: str = "acuvue_logo") -> No
 
     msg_root.attach(img)
     print(f"[mailer] inline logo attached: {logo_path} (cid={cid})")
+
+
+def _connect_smtp(host: str, port: int):
+    # 연결만 재시도한다. 로그인·전송 이후의 오류는 중복 발송 방지를 위해 그대로 전달한다.
+    for attempt, delay in enumerate((0, 10, 20), start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            return smtplib.SMTP(host, port, timeout=60)
+        except (TimeoutError, ConnectionError, smtplib.SMTPServerDisconnected) as exc:
+            print(f"[mailer] SMTP 연결 실패 {attempt}/3 ({type(exc).__name__})", flush=True)
+            if attempt == 3:
+                raise
 
 
 def send_email_html(
@@ -103,7 +117,7 @@ def send_email_html(
 
     # ===== SMTP 발송 =====
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as server:
+        with _connect_smtp(smtp_host, smtp_port) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()

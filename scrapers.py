@@ -11,6 +11,7 @@ from dateutil import parser as date_parser
 
 import requests
 from bs4 import BeautifulSoup
+from publication_dates import verify_publication_dates
 
 try:
     from zoneinfo import ZoneInfo
@@ -32,6 +33,7 @@ class Article:
     summary: str
     image_url: Optional[str] = None
     is_naver: bool = False
+    publisher_url: str = ""
 
 
 # =========================
@@ -558,11 +560,11 @@ def fetch_from_google_news(query, source_name, tz, cfg=None):
             if _is_aggregator_host(host):
                 continue
 
-            pub_val = getattr(e, "published", None) or getattr(e, "updated", None)
-            if pub_val:
-                published = parse_rss_datetime(pub_val, tz)
-            else:
-                published = _safe_now(tz)
+            # 수정일을 최초 발행일로 사용하지 않는다.
+            pub_val = getattr(e, "published", None)
+            if not pub_val:
+                continue
+            published = parse_rss_datetime(pub_val, tz)
 
             raw_source = (
                 getattr(getattr(e, "source", None), "title", "")
@@ -588,6 +590,7 @@ def fetch_from_google_news(query, source_name, tz, cfg=None):
                     published=published,
                     source=source,
                     summary=summary,
+                    publisher_url=getattr(getattr(e, "source", None), "href", "") or "",
                 )
             )
         except Exception:
@@ -648,7 +651,7 @@ def fetch_from_naver_news(keyword, source_name, tz, pages=8, cfg=None):
             time_text = _extract_naver_time_text(it)
             published = _parse_naver_time_text_to_published(time_text, anchor, tz)
             if published is None:
-                published = _safe_now(tz)
+                continue
 
             articles.append(
                 Article(
@@ -829,7 +832,7 @@ def fetch_all_articles(cfg):
 def filter_yesterday_articles(articles, cfg):
     tz = _get_tz(cfg)
     y = _safe_now(tz).date() - dt.timedelta(days=1)
-    return [a for a in articles if a.published.date() == y]
+    return verify_publication_dates(articles, y, tz, debug=cfg.get("debug", False))
 
 
 def filter_out_finance_articles(articles):
