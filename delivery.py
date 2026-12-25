@@ -90,7 +90,7 @@ def prepare():
     scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"
     send = not History(day, "previous.json").sent()
     if scheduled and not ready(current):
-        if send and current > window(current)[1]:
+        if send and current > window(current)[1] and Path("previous.json").exists():
             raise RuntimeError("예약 실행이 늦어 도착했습니다. 발송 기록이 없습니다.")
         send = False
     if send and scheduled:
@@ -100,7 +100,7 @@ def prepare():
         print(f"run={'yes' if send else 'no'}", file=outputs)
         print(f"day={day.isoformat()}", file=outputs)
     if not send:
-        print("오늘 발송 완료 또는 준비 시간 전. 추가 발송 생략.")
+        print("오늘 발송 완료 또는 자동 실행 시간 외. 추가 발송 생략.")
 
 
 if __name__ == "__main__":

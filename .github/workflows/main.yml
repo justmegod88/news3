@@ -2,8 +2,10 @@ name: Daily News Newsletter
 
 on:
   schedule:
-    # KST 01:43 (delayed runners), 04:47, 06:37, 08:13. Send gate is 10:00 KST.
-    - cron: "43 16 * * *"
+    # Delays have sometimes exceeded 12h. Stagger wake-ups across the day.
+    # KST 12:17, 16:17, 20:17, 00:17, 04:47, 06:37, 08:13.
+    # Only the morning window can prepare or deliver. Other runs exit promptly.
+    - cron: "17 3,7,11,15 * * *"
     - cron: "47 19 * * *"
     - cron: "37 21 * * *"
     - cron: "13 23 * * *"

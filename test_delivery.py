@@ -90,6 +90,25 @@ class Delivery(unittest.TestCase):
                                        (10, 0, True), (10, 16, False), (14, 0, False)]:
             self.assertIs(delivery.ready(NOW.replace(hour=hour, minute=minute)), expected)
 
+    def test_backups_only_run_in_morning(self):
+        with (tempfile.TemporaryDirectory() as folder, chdir(folder),
+              patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule", "GITHUB_OUTPUT": "result"}),
+              patch("delivery.now", return_value=NOW.replace(hour=16)),
+              patch("delivery.wait_until") as wait):
+            delivery.prepare()
+            self.assertIn("run=no", Path("result").read_text())
+            wait.assert_not_called()
+            History(TODAY - dt.timedelta(days=1)).save("previous.json", [])
+            with self.assertRaises(RuntimeError):
+                delivery.prepare()
+            with patch("delivery.now", return_value=NOW.replace(hour=6)):
+                delivery.prepare()
+            wait.assert_called_once_with(NOW)
+            History(TODAY).save("previous.json", [])
+            with patch("delivery.now", return_value=NOW.replace(hour=10)):
+                delivery.prepare()
+            self.assertEqual(Path("result").read_text().count("run=yes"), 1)
+
     @patch("delivery.time.sleep")
     def test_no_early_send(self, sleep):
         ten = NOW.replace(hour=10, minute=0)
